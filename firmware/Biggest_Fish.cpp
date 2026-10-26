@@ -1,12 +1,12 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <SPI.h>
+#include <ESP32Servo.h>
+#include <SD.h>
 #include <Adafruit_MPU6050.h>
 #include <Adafruit_BMP280.h>
 #include <Adafruit_Sensor.h>
-#include <ESP32Servo.h>
 #include <Adafruit_QMC5883P.h>
-#include <SD.h>
 
 #define SD_CS 5
 #define BMP_CS 4
