@@ -13,7 +13,7 @@
 
 Adafruit_MPU6050 mpu;
 Adafruit_BMP280 bmp(BMP_CS);
-QMC5883P mag(1);
+Adafruit_QMC5883P mag;
 File logFile;
 Servo aileron, elevator, rudder;
 
@@ -571,11 +571,11 @@ void setup()
 
     // Configure QMC
     mag.setODR(QMC5883P_ODR_200HZ);
-    mag.setRange(QMC5883P_RANGE_4G);
+    mag.setRange(QMC5883P_RANGE_8G);
 
     // Configure MPU
     mpu.setGyroRange(MPU6050_RANGE_500_DEG);
-    mpu.setAccelerometerRange(MPU6050_RANGE_4_G);
+    mpu.setAccelerometerRange(MPU6050_RANGE_8_G);
 
     // Reading data from MPU with drdy
     // internal sample rate = 1 kHz
