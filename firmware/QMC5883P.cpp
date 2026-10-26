@@ -1,16 +1,19 @@
 #include <Arduino.h>
 #include <Wire.h>
-#include <QMC5883P.h>
+#include <Adafruit_QMC5883P.h>
 
-QMC5883P mag(1);
+Adafruit_QMC5883P mag;
 
-float mx,my,mz;
+int16_t mx,my,mz;
 
 void setup() {
     Serial.begin(115200);
     Wire.begin(21, 22);
 
-    if (!mag.begin(&Wire)) {
+    mag.setODR(QMC5883P_ODR_200HZ);
+    mag.setRange(QMC5883P_RANGE_8G);
+
+    if (!mag.begin()) {
         Serial.println("Magnetometer initialization failed");
         while (1) {
             delay(10);
@@ -22,11 +25,7 @@ void setup() {
 }
 
 void loop() {
-    sensors_event_t m;
-    mag.getEvent(&m);
-    mx = m.magnetic.x;
-    my = m.magnetic.y;
-    mz = m.magnetic.z;
+    mag.getRawMagnetic(&mx, &my, &mz);
 
     Serial.print("Mag X: ");
     Serial.print(mx);

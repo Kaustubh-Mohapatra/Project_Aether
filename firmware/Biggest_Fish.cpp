@@ -5,7 +5,7 @@
 #include <Adafruit_BMP280.h>
 #include <Adafruit_Sensor.h>
 #include <ESP32Servo.h>
-#include "QMC5883P.h"
+#include <Adafruit_QMC5883P.h>
 #include <SD.h>
 
 #define SD_CS 5
@@ -22,7 +22,7 @@ struct FlightData
 {
     float ax, ay, az;
     float gx, gy, gz;
-    float mx, my, mz;
+    int16_t mx, my, mz;
     float pitch, roll, yaw;
     float pitchRate, rollRate, yawRate;
     float altitude, pressure;
@@ -359,7 +359,7 @@ void MahonyUpdate(
 
     // Normalize quaternion
     float qNormSq = q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3;
-    if (qNormSq > 0.0f)
+    if (qNormSq > 1e-12f && isfinite(qNormSq))
     {
         float recipQ = invSqrt(qNormSq);
         q0 *= recipQ;
@@ -427,13 +427,15 @@ bool ReadMPU()
 // Magnetometer readings
 bool ReadMag()
 {
-    sensors_event_t m = {};
+    if (!mag.isDataReady()) return false;
 
-    if (!mag.getEvent(&m)) return false;
+    int16_t rawX, rawY, rawZ;
 
-    mx = (m.magnetic.x - magBiasX) * magScaleX;
-    my = (m.magnetic.y - magBiasY) * magScaleY;
-    mz = (m.magnetic.z - magBiasZ) * magScaleZ;
+    if (!mag.getRawMagnetic(&rawX, &rawY, &rawZ)) return false;
+
+    mx = (rawX - magBiasX) * magScaleX;
+    my = (rawY - magBiasY) * magScaleY;
+    mz = (rawZ - magBiasZ) * magScaleZ;
 
     return true;
 }
@@ -567,15 +569,19 @@ void setup()
         0
     );
 
+    // Configure QMC
+    mag.setODR(QMC5883P_ODR_200HZ);
+    mag.setRange(QMC5883P_RANGE_4G);
+
     // Configure MPU
-    mpu.setGyroRange(MPU6050_RANGE_250_DEG);
+    mpu.setGyroRange(MPU6050_RANGE_500_DEG);
     mpu.setAccelerometerRange(MPU6050_RANGE_4_G);
 
     // Reading data from MPU with drdy
     // internal sample rate = 1 kHz
     Wire.beginTransmission(0x68);
     Wire.write(0x19);
-    Wire.write(9);
+    Wire.write(4);
     Wire.endTransmission();
 
     // Enable DATA_RDY interrupt
@@ -584,7 +590,7 @@ void setup()
     Wire.write(0x01);      // DATA_RDY_EN
     Wire.endTransmission();
 
-    // net sample rate = 1khz / (9+1) = 100hz
+    // net sample rate = 1khz / (4+1) = 200hz
     // MPU6050 INT
     pinMode(MPU_INT_PIN, INPUT);
     attachInterrupt(
@@ -696,7 +702,6 @@ void loop()
     flightData.servoAngleY = servoAngleY;
     portEXIT_CRITICAL(&flightDataMux);
 
-    // Throttle Serial print to ~10 Hz so it does not block the 100 Hz flight loop
     Serial.print("Pitch: ");
     Serial.print(pitch);
     Serial.print(" | Roll: ");
