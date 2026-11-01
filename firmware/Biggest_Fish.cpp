@@ -262,10 +262,7 @@ void MahonyUpdate(
 
     // Normalize accelerometer (fast invSqrt with zero protection)
     float aNormSq = ax * ax + ay * ay + az * az;
-    if (aNormSq <= 0.0f)
-    {
-        return;
-    }
+    if (aNormSq <= 0.0f)    return;
     float recipNormA = invSqrt(aNormSq);
     ax *= recipNormA;
     ay *= recipNormA;
@@ -273,10 +270,7 @@ void MahonyUpdate(
 
     // Normalize magnetometer (fast invSqrt with zero protection)
     float mNormSq = mx * mx + my * my + mz * mz;
-    if (mNormSq <= 0.0f)
-    {
-        return;
-    }
+    if (mNormSq <= 0.0f)    return;
     float recipNormM = invSqrt(mNormSq);
     mx *= recipNormM;
     my *= recipNormM;
