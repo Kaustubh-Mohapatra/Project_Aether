@@ -52,7 +52,6 @@ void loop() {
     Serial.print("Temperature: ");
     Serial.print(temp);
     Serial.print(" °C");
-
     Serial.print(", Pressure: ");
     Serial.print(p);
     Serial.print(" Pa");
