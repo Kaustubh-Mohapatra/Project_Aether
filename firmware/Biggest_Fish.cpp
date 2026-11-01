@@ -25,7 +25,7 @@ struct FlightData
     int16_t mx, my, mz;
     float pitch, roll, yaw;
     float pitchRate, rollRate, yawRate;
-    float altitude, pressure;
+    float relativeChange, pressure;
     int servoAngleP, servoAngleR, servoAngleY;
 };
 
@@ -68,7 +68,8 @@ float ax, ay, az;
 float gx, gy, gz;
 float mx, my, mz;
 float declinationAngle = -0.61f * DEG_TO_RAD;
-float altitude, pressure;
+float currentAltitude, relativeChange, baselineAltitude = 0.0;
+float pressure;
 
 // IMU Bias correction
 float gyroBiasX = 0.0f;
@@ -212,6 +213,23 @@ void calibrateMag()
 
     Serial.print("Mag Z scale: ");
     Serial.println(magScaleZ, 6);
+}
+
+void calibrateBMP
+{
+    Serial.println("Calibrating bmp...");
+    Serial.println("Be still for a couble secs");
+
+    delay(1000);
+
+    // Take a baseline average of 10 readings
+    float sum = 0;
+    for(int i=0; i<10; i++) {
+      sum += bmp.readAltitude(1013.25); // Value inside doesn't matter for relative math
+      delay(100);
+    }
+    baselineAltitude = sum / 10.0;
+    Serial.print("Baseline Altitude set to: "); Serial.println(baselineAltitude);
 }
 
 // MAHONY FILTER
@@ -444,9 +462,10 @@ bool ReadMag()
 bool ReadBMP()
 {
     pressure = bmp.readPressure();          // Pa
-    altitude = bmp.readAltitude(1013.25f);  // metres, approximate
+    currentAltitude = bmp.readAltitude(1013.25);  // metres, approximate
+    relativeChange = currentAltitude - baselineAltitude;
 
-    return isfinite(pressure) && pressure > 0.0f && isfinite(altitude);
+    return isfinite(pressure) && pressure > 0.0f && isfinite(relativeChange);
 }
 
 // Core 0
@@ -484,7 +503,7 @@ void SDTask(void *parameter)
                 snapshot.gx, snapshot.gy, snapshot.gz,
                 snapshot.mx, snapshot.my, snapshot.mz,
                 snapshot.pitch, snapshot.roll, snapshot.yaw,
-                snapshot.altitude,snapshot.pressure,
+                snapshot.relativeChange,snapshot.pressure,
                 snapshot.servoAngleP,
                 snapshot.servoAngleR,
                 snapshot.servoAngleY
@@ -569,6 +588,13 @@ void setup()
         0
     );
 
+    // Configure BMP
+    bmp.setSampling(Adafruit_BMP280::MODE_NORMAL,     // Operating Mode.
+                    Adafruit_BMP280::SAMPLING_X2,     // Temp. oversampling
+                    Adafruit_BMP280::SAMPLING_X16,    // Pressure oversampling (Max accuracy)
+                    Adafruit_BMP280::FILTER_X16,      // IIR Filter coefficient (Max filtering)
+                    Adafruit_BMP280::STANDBY_MS_63);  // Fast 63ms response time for relative movement
+
     // Configure QMC
     mag.setODR(QMC5883P_ODR_200HZ);
     mag.setRange(QMC5883P_RANGE_8G);
@@ -605,6 +631,11 @@ void setup()
     // Gotta rotate now
     calibrateMag();
 
+    // Be chilling again
+    calibrateBMP();
+
+    delay(1000);
+
     //Writing onto SD
     char path[24];
     int n = 0;
@@ -624,6 +655,7 @@ void setup()
             "gx,gy,gz,"
             "mx,my,mz,"
             "pitch,roll,yaw,"
+            "relativeChange,pressure,"
             "servoAngleP,servoAngleR,servoAngleY"
         );
 
@@ -694,7 +726,7 @@ void loop()
     flightData.rollRate = RollRate;
     flightData.yawRate = YawRate;
 
-    flightData.altitude = altitude;
+    flightData.relativeChange = relativeChange;
     flightData.pressure = pressure;
 
     flightData.servoAngleP = servoAngleP;
@@ -716,6 +748,6 @@ void loop()
     Serial.print(" | Yaw Rate: ");
     Serial.print(YawRate);
 
-    Serial.print(" | Altitude: ");
-    Serial.println(altitude);
+    Serial.print(" | Relative change: ");
+    Serial.println(relativeChange);
 }
