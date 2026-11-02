@@ -3,6 +3,7 @@
 #include <SPI.h>
 #include <ESP32Servo.h>
 #include <SD.h>
+#include <FlyskyIBUS.h>
 #include <Adafruit_MPU6050.h>
 #include <Adafruit_BMP280.h>
 #include <Adafruit_Sensor.h>
@@ -16,6 +17,7 @@ Adafruit_BMP280 bmp(BMP_CS);
 Adafruit_QMC5883P mag;
 File logFile;
 Servo aileron, elevator, rudder;
+FlyskyIBUS ibus(Serial2, 16);
 
 // Shared snapshot: Core 1 publishes flight data, Core 0 logs it.
 struct FlightData
@@ -215,7 +217,7 @@ void calibrateMag()
     Serial.println(magScaleZ, 6);
 }
 
-void calibrateBMP
+void calibrateBMP()
 {
     Serial.println("Calibrating bmp...");
     Serial.println("Be still for a couble secs");
@@ -225,8 +227,8 @@ void calibrateBMP
     // Take a baseline average of 10 readings
     float sum = 0;
     for(int i=0; i<10; i++) {
-      sum += bmp.readAltitude(1013.25); // Value inside doesn't matter for relative math
-      delay(100);
+        sum += bmp.readAltitude(1013.25); // Value inside doesn't matter for relative math
+        delay(100);
     }
     baselineAltitude = sum / 10.0;
     Serial.print("Baseline Altitude set to: "); Serial.println(baselineAltitude);
@@ -295,38 +297,38 @@ void MahonyUpdate(
 
     // Estimated magnetic field direction
     hx = 2.0f * mx * (0.5f - q2q2 - q3q3)
-       + 2.0f * my * (q1q2 - q0q3)
-       + 2.0f * mz * (q1q3 + q0q2);
+        + 2.0f * my * (q1q2 - q0q3)
+        + 2.0f * mz * (q1q3 + q0q2);
 
     hy = 2.0f * mx * (q1q2 + q0q3)
-       + 2.0f * my * (0.5f - q1q1 - q3q3)
-       + 2.0f * mz * (q2q3 - q0q1);
+        + 2.0f * my * (0.5f - q1q1 - q3q3)
+        + 2.0f * mz * (q2q3 - q0q1);
 
     bx = sqrtf(hx * hx + hy * hy);
 
     bz = 2.0f * mx * (q1q3 - q0q2)
-       + 2.0f * my * (q2q3 + q0q1)
-       + 2.0f * mz * (0.5f - q1q1 - q2q2);
+        + 2.0f * my * (q2q3 + q0q1)
+        + 2.0f * mz * (0.5f - q1q1 - q2q2);
 
     // Estimated magnetic field from quaternion
     wx = 2.0f * bx * (0.5f - q2q2 - q3q3)
-       + 2.0f * bz * (q1q3 - q0q2);
+        + 2.0f * bz * (q1q3 - q0q2);
 
     wy = 2.0f * bx * (q1q2 - q0q3)
-       + 2.0f * bz * (q0q1 + q2q3);
+        + 2.0f * bz * (q0q1 + q2q3);
 
     wz = 2.0f * bx * (q0q2 + q1q3)
-       + 2.0f * bz * (0.5f - q1q1 - q2q2);
+        + 2.0f * bz * (0.5f - q1q1 - q2q2);
 
     // Net error
     ex = (ay * vz - az * vy)
-       + (my * wz - mz * wy);
+        + (my * wz - mz * wy);
 
     ey = (az * vx - ax * vz)
-       + (mz * wx - mx * wz);
+        + (mz * wx - mx * wz);
 
     ez = (ax * vy - ay * vx)
-       + (mx * wy - my * wx);
+        + (mx * wy - my * wx);
 
     // Integral feedback [In an if so I can turn it off if fKi or fKp = 0]
     if (fKi <= 0.0f)
@@ -527,6 +529,7 @@ void setup()
     Wire.begin(21, 22);
     Wire.setClock(400000);
     Wire.setTimeOut(50);
+    ibus.begin();
     aileron.attach(25);
     elevator.attach(32);
     rudder.attach(33);
@@ -539,7 +542,7 @@ void setup()
         Serial.println("Magnetometer initialization failed");
         while (1) {
             delay(10);
-          }
+            }
     }
     else    Serial.println("Magnetometer initialization successful");
 
@@ -691,6 +694,15 @@ void loop()
     float RollRate = gx * RAD_TO_DEG;
     float YawRate = gz * RAD_TO_DEG;
 
+    // IBUS channel values
+    auto ch_01 = ibus.getChannel(0);
+    auto ch_02 = ibus.getChannel(1);
+    auto ch_03 = ibus.getChannel(2);
+    auto ch_04 = ibus.getChannel(3);
+    auto ch_05 = ibus.getChannel(4);
+    auto ch_06 = ibus.getChannel(5);
+    auto failsafeActive = ibus.isFailsafe();
+
     QuaternionToEuler(roll, pitch, yaw);
 
     // Servo constraints (dependent on the axis of IMU)
@@ -744,4 +756,20 @@ void loop()
 
     Serial.print(" | Relative change: ");
     Serial.println(relativeChange);
+
+    // Prints the IBUS channels
+    Serial.print(" ");
+    Serial.print(ch_01);
+    Serial.print(", ");
+    Serial.print(ch_02);
+    Serial.print(", ");
+    Serial.print(ch_03);
+    Serial.print(", ");
+    Serial.print(ch_04);
+    Serial.print(", ");
+    Serial.print(ch_05);
+    Serial.print(", ");
+    Serial.print(ch_06);
+    Serial.print(", Failsafe: ");
+    Serial.println(failsafeActive ? "true" : "false");
 }
