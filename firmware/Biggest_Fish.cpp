@@ -1,7 +1,6 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <SPI.h>
-#include <ESP32Servo.h>
 #include <SD.h>
 #include <FlyskyIBUS.h>
 #include <Adafruit_MPU6050.h>
@@ -16,7 +15,6 @@ Adafruit_MPU6050 mpu;
 Adafruit_BMP280 bmp(BMP_CS);
 Adafruit_QMC5883P mag;
 File logFile;
-Servo aileron, elevator, rudder;
 FlyskyIBUS ibus(Serial2, 16);
 
 // Shared snapshot: Core 1 publishes flight data, Core 0 logs it.
@@ -28,7 +26,6 @@ struct FlightData
     float pitch, roll, yaw;
     float pitchRate, rollRate, yawRate;
     float relativeChange, pressure;
-    int servoAngleP, servoAngleR, servoAngleY;
 };
 
 FlightData flightData = {};
@@ -490,8 +487,7 @@ void SDTask(void *parameter)
                 "%.4f,%.4f,%.4f,"
                 "%.4f,%.4f,%.4f,"
                 "%.4f,%.4f,%.4f,"
-                "%.4f,%.4f,"
-                "%d,%d,%d",
+                "%.4f,%.4f",
 
                 millis(),
 
@@ -500,9 +496,6 @@ void SDTask(void *parameter)
                 snapshot.mx, snapshot.my, snapshot.mz,
                 snapshot.pitch, snapshot.roll, snapshot.yaw,
                 snapshot.relativeChange,snapshot.pressure,
-                snapshot.servoAngleP,
-                snapshot.servoAngleR,
-                snapshot.servoAngleY
             );
 
             logFile.println(line);
@@ -530,9 +523,6 @@ void setup()
     Wire.setClock(400000);
     Wire.setTimeOut(50);
     ibus.begin();
-    aileron.attach(25);
-    elevator.attach(32);
-    rudder.attach(33);
     SPI.begin(18, 19, 23, SD_CS);
     pinMode(BMP_CS, OUTPUT);
     digitalWrite(BMP_CS, HIGH);
@@ -653,7 +643,6 @@ void setup()
             "mx,my,mz,"
             "pitch,roll,yaw,"
             "relativeChange,pressure,"
-            "servoAngleP,servoAngleR,servoAngleY"
         );
 
         logFile.flush();
@@ -705,11 +694,6 @@ void loop()
 
     QuaternionToEuler(roll, pitch, yaw);
 
-    // Servo constraints (dependent on the axis of IMU)
-    int servoAngleP = constrain(pitch, 20, 160);
-    int servoAngleR = constrain(roll, 20, 160);
-    int servoAngleY = constrain(yaw, 20, 160);
-
     // Publish one consistent snapshot for the Core 0 SD logger.
     portENTER_CRITICAL(&flightDataMux);
     flightData.ax = ax;
@@ -735,9 +719,6 @@ void loop()
     flightData.relativeChange = relativeChange;
     flightData.pressure = pressure;
 
-    flightData.servoAngleP = servoAngleP;
-    flightData.servoAngleR = servoAngleR;
-    flightData.servoAngleY = servoAngleY;
     portEXIT_CRITICAL(&flightDataMux);
 
     Serial.print("Pitch: ");
