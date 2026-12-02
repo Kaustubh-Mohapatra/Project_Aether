@@ -609,16 +609,6 @@ bool ReadMag()
     return true;
 }
 
-// Barometer readings
-bool ReadBMP()
-{
-    pressure = bmp.readPressure();          // Pa
-    currentAltitude = bmp.readAltitude(1013.25);  // metres, approximate
-    relativeChange = currentAltitude - baselineAltitude;
-
-    return isfinite(pressure) && pressure > 0.0f && isfinite(relativeChange);
-}
-
 // Core 0
 void SDTask(void *parameter)
 {
@@ -829,6 +819,9 @@ void loop()
     float PitchRate = gy * RAD_TO_DEG;
     float RollRate = gx * RAD_TO_DEG;
     float YawRate = gz * RAD_TO_DEG;
+    pressure = bmp.readPressure();                  // Pa
+    currentAltitude = bmp.readAltitude(1013.25);    // metres, approximate
+    relativeChange = currentAltitude - baselineAltitude;
 
     QuaternionToEuler(roll, pitch, yaw);
 
