@@ -2,7 +2,6 @@
 #include <Wire.h>
 #include <SPI.h>
 #include <SD.h>
-#include <FlyskyIBUS.h>
 #include <Adafruit_MPU6050.h>
 #include <Adafruit_BMP280.h>
 #include <Adafruit_Sensor.h>
@@ -15,31 +14,70 @@ Adafruit_MPU6050 mpu;
 Adafruit_BMP280 bmp(BMP_CS);
 Adafruit_QMC5883P mag;
 File logFile;
-FlyskyIBUS ibus(Serial2, 16);
 
 // Shared snapshot: Core 1 publishes flight data, Core 0 logs it.
+#pragma pack(push,1)
+
+struct LogHeader
+{
+    char signature[8];
+    uint32_t version;
+    uint32_t startTime;
+};
+
 struct FlightData
 {
-    float ax, ay, az;
-    float gx, gy, gz;
-    int16_t mx, my, mz;
-    float pitch, roll, yaw;
-    float pitchRate, rollRate, yawRate;
-    float relativeChange, pressure;
+    uint32_t timestamp;
+
+    float ax;
+    float ay;
+    float az;
+
+    float gx;
+    float gy;
+    float gz;
+
+    float mx;
+    float my;
+    float mz;
+
+    float q0;
+    float q1;
+    float q2;
+    float q3;
+
+    float roll;
+    float pitch;
+    float yaw;
+
+    float pitchRate;
+    float rollRate;
+    float yawRate;
+
+    float pressure;
+    float relativeChange;
 };
+
+#pragma pack(pop)
 
 FlightData flightData = {};
 portMUX_TYPE flightDataMux = portMUX_INITIALIZER_UNLOCKED;
+portMUX_TYPE imuMux = portMUX_INITIALIZER_UNLOCKED;
 TaskHandle_t sdTaskHandle = NULL;
 
 #define MPU_INT_PIN 27      // drdy bit
 volatile bool imuDataReady = false;
-void IRAM_ATTR mpuISR(){
+void IRAM_ATTR mpuISR()
+{
+    portENTER_CRITICAL_ISR(&imuMux);
     imuDataReady = true;
+    portEXIT_CRITICAL_ISR(&imuMux);
 }
 
 bool ReadMPU();
 bool ReadMag();
+void calibrateMag();
+void calibrateGyro();
 
 // Vars
 
@@ -50,8 +88,8 @@ float q2 = 0.0f;
 float q3 = 0.0f;
 
 
-// Filter tuning [Haven't tuned it yet, will tune it later]
-float fKp = 3.0f;
+// Filter tuning [Haven't fine tuned it yet, will tune it later]
+float fKp = 15.0f;
 float fKi = 0.05f;
 
 // Integral error
@@ -66,9 +104,9 @@ unsigned long lastTime = 0;
 float ax, ay, az;
 float gx, gy, gz;
 float mx, my, mz;
-float declinationAngle = -0.61f * DEG_TO_RAD;
 float currentAltitude, relativeChange, baselineAltitude = 0.0;
 float pressure;
+uint32_t lastBMP = 0;
 
 // IMU Bias correction
 float gyroBiasX = 0.0f;
@@ -135,35 +173,45 @@ void calibrateGyro()
 
 void calibrateMag()
 {
-    float minX =  9999.0f;
-    float minY =  9999.0f;
-    float minZ =  9999.0f;
+    int16_t minX = INT16_MAX;
+    int16_t minY = INT16_MAX;
+    int16_t minZ = INT16_MAX;
 
-    float maxX = -9999.0f;
-    float maxY = -9999.0f;
-    float maxZ = -9999.0f;
+    int16_t maxX = INT16_MIN;
+    int16_t maxY = INT16_MIN;
+    int16_t maxZ = INT16_MIN;
 
     Serial.println("Magnetometer calibration...");
-    Serial.println("Rotate the sensor slowly through ALL orientations.");
+    Serial.println("Rotate sensor through all orientations.");
 
     delay(2000);
 
     unsigned long startTime = millis();
+    int samples = 0;
 
     while (millis() - startTime < 15000)
     {
-        if (ReadMag())
+        int16_t x, y, z;
+
+        if (mag.getRawMagnetic(&x, &y, &z))
         {
-            minX = min(minX, mx);
-            minY = min(minY, my);
-            minZ = min(minZ, mz);
+            minX = min(minX, x);
+            minY = min(minY, y);
+            minZ = min(minZ, z);
 
-            maxX = max(maxX, mx);
-            maxY = max(maxY, my);
-            maxZ = max(maxZ, mz);
+            maxX = max(maxX, x);
+            maxY = max(maxY, y);
+            maxZ = max(maxZ, z);
+
+            samples++;
         }
+    }
 
-        delay(10);
+    delay(10);
+    if (samples == 0)
+    {
+        Serial.println("MAG CALIBRATION FAILED: NO DATA");
+        return;
     }
 
     magBiasX = (maxX + minX) * 0.5f;
@@ -176,7 +224,7 @@ void calibrateMag()
     float radiusZ = (maxZ - minZ) * 0.5f;
 
     // Protect against invalid calibration data
-    if (radiusX <= 0.0f || radiusY <= 0.0f || radiusZ <= 0.0f)
+    if (radiusX <= 0 || radiusY <= 0 || radiusZ <= 0)
     {
         Serial.println("Mag calibration failed: invalid axis range");
         magScaleX = 1.0f;
@@ -212,14 +260,17 @@ void calibrateMag()
 
     Serial.print("Mag Z scale: ");
     Serial.println(magScaleZ, 6);
+
+    vTaskDelay(100);
 }
+
 
 void calibrateBMP()
 {
     Serial.println("Calibrating bmp...");
     Serial.println("Be still for a couble secs");
 
-    delay(1000);
+    delay(2000);
 
     // Take a baseline average of 10 readings
     float sum = 0;
@@ -262,6 +313,8 @@ void MahonyUpdate(
     // Normalize accelerometer (fast invSqrt with zero protection)
     float aNormSq = ax * ax + ay * ay + az * az;
     if (aNormSq <= 0.0f)    return;
+    float accelMag = sqrtf(aNormSq);
+    if (accelMag < 7.0f || accelMag > 13.0f) return;
     float recipNormA = invSqrt(aNormSq);
     ax *= recipNormA;
     ay *= recipNormA;
@@ -363,10 +416,118 @@ void MahonyUpdate(
     gy *= 0.5f * dt;
     gz *= 0.5f * dt;
 
-    q0 += (-q1 * gx - q2 * gy - q3 * gz);
-    q1 += ( q0 * gx + q2 * gz - q3 * gy);
-    q2 += ( q0 * gy - q1 * gz + q3 * gx);
-    q3 += ( q0 * gz + q1 * gy - q2 * gx);
+    float qa = q0;
+    float qb = q1;
+    float qc = q2;
+    float qd = q3;
+
+    q0 += (-qb * gx - qc * gy - qd * gz);
+    q1 += ( qa * gx + qc * gz - qd * gy);
+    q2 += ( qa * gy - qb * gz + qd * gx);
+    q3 += ( qa * gz + qb * gy - qc * gx);
+
+    // Normalize quaternion
+    float qNormSq = q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3;
+    if (qNormSq > 1e-12f && isfinite(qNormSq))
+    {
+        float recipQ = invSqrt(qNormSq);
+        q0 *= recipQ;
+        q1 *= recipQ;
+        q2 *= recipQ;
+        q3 *= recipQ;
+    }
+}
+
+void MahonyUpdateIMU(
+    float gx,
+    float gy,
+    float gz,
+    float ax,
+    float ay,
+    float az,
+    float dt
+    )
+{
+    float vx, vy, vz;
+    float ex, ey, ez;
+
+    // Normalize accelerometer (fast invSqrt with zero protection)
+    float aNormSq = ax * ax + ay * ay + az * az;
+    if (aNormSq <= 0.0f)    return;
+    float accelMag = sqrtf(aNormSq);
+    if (accelMag < 7.0f || accelMag > 13.0f) return;
+    float recipNormA = invSqrt(aNormSq);
+    ax *= recipNormA;
+    ay *= recipNormA;
+    az *= recipNormA;
+
+    // Precalculate repeated quaternion products
+    float q0q0 = q0 * q0;
+    float q0q1 = q0 * q1;
+    float q0q2 = q0 * q2;
+    float q0q3 = q0 * q3;
+    float q1q1 = q1 * q1;
+    float q1q2 = q1 * q2;
+    float q1q3 = q1 * q3;
+    float q2q2 = q2 * q2;
+    float q2q3 = q2 * q3;
+    float q3q3 = q3 * q3;
+
+    // Estimated gravity direction from quaternion
+    vx = 2.0f * (q1q3 - q0q2);
+    vy = 2.0f * (q0q1 + q2q3);
+    vz = q0q0 - q1q1 - q2q2 + q3q3;
+
+    // Net error
+    ex = (ay * vz - az * vy);
+    ey = (az * vx - ax * vz);
+    ez = (ax * vy - ay * vx);
+
+    // Integral feedback [In an if so I can turn it off if fKi or fKp = 0]
+    if (fKi <= 0.0f)
+    {
+        integralFBx = 0.0f;
+        integralFBy = 0.0f;
+        integralFBz = 0.0f;
+    }
+    else
+    {
+        integralFBx += fKi * ex * dt;
+        integralFBy += fKi * ey * dt;
+        integralFBz += fKi * ez * dt;
+
+        const float iLimit = 0.5f;   // rad/s
+        integralFBx = constrain(integralFBx, -iLimit, iLimit);
+        integralFBy = constrain(integralFBy, -iLimit, iLimit);
+        integralFBz = constrain(integralFBz, -iLimit, iLimit);
+
+        gx += integralFBx;
+        gy += integralFBy;
+        gz += integralFBz;
+    }
+
+    // Proportional feedback
+    if (fKp > 0.0f)
+    {
+        gx += fKp * ex;
+        gy += fKp * ey;
+        gz += fKp * ez;
+    }
+
+    // Quaternion derivative
+    gx *= 0.5f * dt;
+    gy *= 0.5f * dt;
+    gz *= 0.5f * dt;
+
+    float qa = q0;
+    float qb = q1;
+    float qc = q2;
+    float qd = q3;
+
+    q0 += (-qb * gx - qc * gy - qd * gz);
+    q1 += ( qa * gx + qc * gz - qd * gy);
+    q2 += ( qa * gy - qb * gz + qd * gx);
+    q3 += ( qa * gz + qb * gy - qc * gx);
 
     // Normalize quaternion
     float qNormSq = q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3;
@@ -405,7 +566,6 @@ void QuaternionToEuler(
         2.0f * (q0 * q3 + q1 * q2),
         1.0f - 2.0f * (q2 * q2 + q3 * q3)
     );
-    yaw += declinationAngle;
 
     // Wrap yaw between -PI and +PI
     if (yaw > PI) yaw -= 2.0f * PI;
@@ -438,8 +598,6 @@ bool ReadMPU()
 // Magnetometer readings
 bool ReadMag()
 {
-    if (!mag.isDataReady()) return false;
-
     int16_t rawX, rawY, rawZ;
 
     if (!mag.getRawMagnetic(&rawX, &rawY, &rawZ)) return false;
@@ -477,28 +635,10 @@ void SDTask(void *parameter)
 
         if (logFile)
         {
-            char line[256];
-
-            snprintf(
-                line,
-                sizeof(line),
-                "%lu,"
-                "%.4f,%.4f,%.4f,"
-                "%.4f,%.4f,%.4f,"
-                "%.4f,%.4f,%.4f,"
-                "%.4f,%.4f,%.4f,"
-                "%.4f,%.4f",
-
-                millis(),
-
-                snapshot.ax, snapshot.ay, snapshot.az,
-                snapshot.gx, snapshot.gy, snapshot.gz,
-                snapshot.mx, snapshot.my, snapshot.mz,
-                snapshot.pitch, snapshot.roll, snapshot.yaw,
-                snapshot.relativeChange,snapshot.pressure,
+            logFile.write(
+                (uint8_t*)&snapshot,
+                sizeof(snapshot)
             );
-
-            logFile.println(line);
         }
 
         // Flush periodically without blocfKing Core 1.
@@ -510,11 +650,10 @@ void SDTask(void *parameter)
                 logFile.flush();
         }
 
-        // 100 Hz logging.
-        vTaskDelay(pdMS_TO_TICKS(10));
+        // 200Hz logging.
+        vTaskDelay(pdMS_TO_TICKS(5));
     }
 }
-
 
 void setup()
 {
@@ -522,10 +661,9 @@ void setup()
     Wire.begin(21, 22);
     Wire.setClock(400000);
     Wire.setTimeOut(50);
-    ibus.begin();
-    SPI.begin(18, 19, 23, SD_CS);
     pinMode(BMP_CS, OUTPUT);
     digitalWrite(BMP_CS, HIGH);
+    SPI.begin(18, 19, 23, SD_CS);
 
     if (!mag.begin())
     {
@@ -546,11 +684,11 @@ void setup()
     }
     else    Serial.println("IMU initialization successful");
 
-    if (!SD.begin(SD_CS, SPI, 4000000))
+    if (!SD.begin(SD_CS, SPI, 20000000))
     {
         Serial.println("SD initialization failed!");
         while(1){
-            delay(10);
+             delay(10);
         }
     }
     else    Serial.println("SD initialization successful");
@@ -564,31 +702,27 @@ void setup()
     }
     else    Serial.println("BMP initialization successful");
 
-    // Shift logging to core 0
-    xTaskCreatePinnedToCore(
-        SDTask,
-        "SD Logger",
-        8192,
-        NULL,
-        1,
-        &sdTaskHandle,
-        0
-    );
-
     // Configure BMP
     bmp.setSampling(Adafruit_BMP280::MODE_NORMAL,     // Operating Mode.
                     Adafruit_BMP280::SAMPLING_X2,     // Temp. oversampling
                     Adafruit_BMP280::SAMPLING_X16,    // Pressure oversampling (Max accuracy)
                     Adafruit_BMP280::FILTER_X16,      // IIR Filter coefficient (Max filtering)
                     Adafruit_BMP280::STANDBY_MS_63);  // Fast 63ms response time for relative movement
-
-    // Configure QMC
     mag.setODR(QMC5883P_ODR_200HZ);
     mag.setRange(QMC5883P_RANGE_8G);
+    mag.setSetResetMode(QMC5883P_SETRESET_ON);
+    mag.setMode(QMC5883P_MODE_CONTINUOUS);
+
 
     // Configure MPU
     mpu.setGyroRange(MPU6050_RANGE_500_DEG);
     mpu.setAccelerometerRange(MPU6050_RANGE_8_G);
+
+    // 44Hz gyro lpf, reduces vibration
+    Wire.beginTransmission(0x68);
+    Wire.write(0x1A);
+    Wire.write(0x03);
+    Wire.endTransmission();
 
     // Reading data from MPU with drdy
     // internal sample rate = 1 kHz
@@ -627,39 +761,48 @@ void setup()
     char path[24];
     int n = 0;
     do {
-        snprintf(path, sizeof(path), "/flight_%04d.csv", n++);
+        snprintf(path, sizeof(path), "/flight_%04d.bin", n++);
     } while (SD.exists(path) && n < 10000);
 
     logFile = SD.open(path, FILE_WRITE);
     Serial.print("Logging to "); Serial.println(path);
 
-    if (!logFile)   Serial.println("Failed to open flight.csv!");
+    if (!logFile)   Serial.println("Failed to open flight.bin!");
     else
     {
-        logFile.println(
-            "time,"
-            "ax,ay,az,"
-            "gx,gy,gz,"
-            "mx,my,mz,"
-            "pitch,roll,yaw,"
-            "relativeChange,pressure,"
+        LogHeader header;
+
+        memset(header.signature,0,sizeof(header.signature));
+        memcpy(header.signature,"AETHER",6);
+        header.version = 1;
+        header.startTime = millis();
+
+        logFile.write(
+            (uint8_t*)&header,
+            sizeof(header)
         );
 
         logFile.flush();
-
         Serial.println("Logging started.");
     }
 
     // Start timing AFTER calibration
     lastTime = micros();
     Serial.println("Mahony Quaternion Filter Started");
+    delay(1000);
 }
 
 void loop()
 {
     // Wait for fresh IMU data from interrupt before running loop
-    if (!imuDataReady)  return;
+    bool ready;
+
+    portENTER_CRITICAL(&imuMux);
+    ready = imuDataReady;
     imuDataReady = false;
+    portEXIT_CRITICAL(&imuMux);
+
+    if (!ready)  return;
 
     // Calculate delta time
     unsigned long currentTime = micros();
@@ -670,10 +813,14 @@ void loop()
 
     bool imuOK = ReadMPU();
     bool magOK = ReadMag();
-    bool bmpOK = ReadBMP();
 
     // Run filter
-    if (magOK && imuOK) MahonyUpdate(gx, gy, gz, ax, ay, az, mx, my, mz, dt);
+    if (imuOK)
+    {
+        if (magOK)   MahonyUpdate(gx, gy, gz,ax, ay, az,mx, my, mz,dt);
+        // IMU only fallback if mag read fails
+        else         MahonyUpdateIMU(gx, gy, gz,ax, ay, az,dt);
+    }
 
     // Get Euler angles
     float roll;
@@ -683,19 +830,12 @@ void loop()
     float RollRate = gx * RAD_TO_DEG;
     float YawRate = gz * RAD_TO_DEG;
 
-    // IBUS channel values
-    auto ch_01 = ibus.getChannel(0);
-    auto ch_02 = ibus.getChannel(1);
-    auto ch_03 = ibus.getChannel(2);
-    auto ch_04 = ibus.getChannel(3);
-    auto ch_05 = ibus.getChannel(4);
-    auto ch_06 = ibus.getChannel(5);
-    auto failsafeActive = ibus.isFailsafe();
-
     QuaternionToEuler(roll, pitch, yaw);
 
     // Publish one consistent snapshot for the Core 0 SD logger.
     portENTER_CRITICAL(&flightDataMux);
+    flightData.timestamp = millis();
+
     flightData.ax = ax;
     flightData.ay = ay;
     flightData.az = az;
@@ -719,6 +859,11 @@ void loop()
     flightData.relativeChange = relativeChange;
     flightData.pressure = pressure;
 
+    flightData.q0 = q0;
+    flightData.q1 = q1;
+    flightData.q2 = q2;
+    flightData.q3 = q3;
+
     portEXIT_CRITICAL(&flightDataMux);
 
     Serial.print("Pitch: ");
@@ -737,20 +882,4 @@ void loop()
 
     Serial.print(" | Relative change: ");
     Serial.println(relativeChange);
-
-    // Prints the IBUS channels
-    Serial.print(" ");
-    Serial.print(ch_01);
-    Serial.print(", ");
-    Serial.print(ch_02);
-    Serial.print(", ");
-    Serial.print(ch_03);
-    Serial.print(", ");
-    Serial.print(ch_04);
-    Serial.print(", ");
-    Serial.print(ch_05);
-    Serial.print(", ");
-    Serial.print(ch_06);
-    Serial.print(", Failsafe: ");
-    Serial.println(failsafeActive ? "true" : "false");
 }

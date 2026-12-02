@@ -10,8 +10,11 @@ void setup() {
     Serial.begin(115200);
     Wire.begin(21, 22);
 
-    mag.setODR(QMC5883P_ODR_200HZ);
-    mag.setRange(QMC5883P_RANGE_8G);
+    qmc.setMode(QMC5883P_MODE_CONTINUOUS);
+    qmc.setODR(QMC5883P_ODR_100HZ);
+    qmc.setOSR(QMC5883P_OSR_4);
+    qmc.setDSR(QMC5883P_DSR_1);
+    qmc.setRange(QMC5883P_RANGE_2G);
 
     if (!mag.begin()) {
         Serial.println("Magnetometer initialization failed");
