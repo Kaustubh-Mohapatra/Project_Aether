@@ -76,8 +76,6 @@ void IRAM_ATTR mpuISR()
 
 bool ReadMPU();
 bool ReadMag();
-void calibrateMag();
-void calibrateGyro();
 
 // Vars
 
@@ -230,16 +228,18 @@ void calibrateMag()
         magScaleX = 1.0f;
         magScaleY = 1.0f;
         magScaleZ = 1.0f;
-        return;
     }
 
-    // Desired common radius
-    float averageRadius = (radiusX + radiusY + radiusZ) / 3.0f;
+    else
+    {
+        // Desired common radius
+        float averageRadius = (radiusX + radiusY + radiusZ) / 3.0f;
 
-    // Soft-iron scale correction
-    magScaleX = averageRadius / radiusX;
-    magScaleY = averageRadius / radiusY;
-    magScaleZ = averageRadius / radiusZ;
+        // Soft-iron scale correction
+        magScaleX = averageRadius / radiusX;
+        magScaleY = averageRadius / radiusY;
+        magScaleZ = averageRadius / radiusZ;
+    }
 
     Serial.println("Mag calibration complete");
 
@@ -455,7 +455,6 @@ void MahonyUpdateIMU(
     float aNormSq = ax * ax + ay * ay + az * az;
     if (aNormSq <= 0.0f)    return;
     float accelMag = sqrtf(aNormSq);
-    if (accelMag < 7.0f || accelMag > 13.0f) return;
     float recipNormA = invSqrt(aNormSq);
     ax *= recipNormA;
     ay *= recipNormA;
@@ -674,7 +673,7 @@ void setup()
     }
     else    Serial.println("IMU initialization successful");
 
-    if (!SD.begin(SD_CS, SPI, 20000000))
+    if (!SD.begin(SD_CS, SPI, 4000000))
     {
         Serial.println("SD initialization failed!");
         while(1){
@@ -698,6 +697,8 @@ void setup()
                     Adafruit_BMP280::SAMPLING_X16,    // Pressure oversampling (Max accuracy)
                     Adafruit_BMP280::FILTER_X16,      // IIR Filter coefficient (Max filtering)
                     Adafruit_BMP280::STANDBY_MS_63);  // Fast 63ms response time for relative movement
+
+    // Configure QMC
     mag.setODR(QMC5883P_ODR_200HZ);
     mag.setRange(QMC5883P_RANGE_8G);
     mag.setSetResetMode(QMC5883P_SETRESET_ON);
